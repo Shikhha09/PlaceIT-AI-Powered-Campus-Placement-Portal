@@ -1,3 +1,4 @@
+
 require("dotenv").config();
 require("express-async-errors");
 
@@ -9,6 +10,8 @@ const mongoSanitize = require("express-mongo-sanitize");
 const rateLimit = require("express-rate-limit");
 const morgan = require("morgan");
 const { Server } = require("socket.io");
+const jwt = require("jsonwebtoken");
+const User = require("./models/User");
 
 const connectDB = require("./config/db");
 const { errorHandler, notFound } = require("./middleware/errorHandler");
@@ -25,7 +28,7 @@ const oauthRoutes = require("./routes/oauth");
 const app = express();
 const server = http.createServer(app);
 
-// Initialize Passport (Google OAuth) — must be after app is created
+// Initialize Passport (Google OAuth)
 const passport = require("./config/passport");
 app.use(passport.initialize());
 
@@ -37,54 +40,96 @@ const io = new Server(server, {
   },
 });
 
+// Authenticate every socket using JWT
+io.use(async (socket, next) => {
+  try {
+    const token = socket.handshake.auth?.token;
+
+    if (!token) {
+      return next(new Error("Authentication required"));
+    }
+
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    const user = await User.findById(decoded.id).select(
+      "_id isActive isApproved"
+    );
+
+    if (!user || !user.isActive || !user.isApproved) {
+      return next(new Error("Not authorized"));
+    }
+
+    socket.userId = String(user._id);
+    next();
+  } catch {
+    next(new Error("Authentication failed"));
+  }
+});
+
 io.on("connection", (socket) => {
-  // Each user joins their own room using their userId
-  socket.on("join", (userId) => {
-    socket.join(userId);
-    console.log(`Socket: User ${userId} joined room`);
-  });
+  // Server decides the room using the verified user ID
+  socket.join(socket.userId);
+
+  // Legacy event - intentionally a no-op
+  socket.on("join", () => {});
 
   socket.on("disconnect", () => {
     console.log("Socket: Client disconnected");
   });
 });
 
-// Make io accessible in routes via req.io
+// Make io accessible in routes
 app.set("io", io);
-
-// ─── Database ────────────────────────────────────────────────────────────────
-connectDB();
 
 // ─── Global Middleware ────────────────────────────────────────────────────────
 app.use(helmet());
 app.use(mongoSanitize());
-app.use(cors({ origin: process.env.CLIENT_URL || "http://localhost:5173", credentials: true }));
+
+app.use(
+  cors({
+    origin: process.env.CLIENT_URL || "http://localhost:5173",
+    credentials: true,
+  })
+);
+
 app.use(express.json({ limit: "10mb" }));
 
-// Serve locally uploaded files (used when Cloudinary is not configured)
+// Serve locally uploaded files
 const path = require("path");
 const fs = require("fs");
+
 const uploadsDir = path.join(__dirname, "uploads");
-if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true });
+
+if (!fs.existsSync(uploadsDir)) {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+}
+
 app.use("/uploads", express.static(uploadsDir));
 app.use(express.urlencoded({ extended: true }));
-app.use(morgan(process.env.NODE_ENV === "development" ? "dev" : "combined"));
+
+app.use(
+  morgan(process.env.NODE_ENV === "development" ? "dev" : "combined")
+);
 
 // ─── Rate Limiters ────────────────────────────────────────────────────────────
-const isDev = process.env.NODE_ENV !== 'production';
+const isDev = process.env.NODE_ENV !== "production";
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 200,
-  skip: () => isDev, // no rate limiting in development
-  message: { error: 'Too many attempts, please try again after 15 minutes.' },
+  skip: () => isDev,
+  message: {
+    error: "Too many attempts, please try again after 15 minutes.",
+  },
 });
 
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 1000,
-  skip: () => isDev, // no rate limiting in development
-  message: { error: 'Too many requests, please slow down.' },
+  skip: () => isDev,
+  message: {
+    error: "Too many requests, please slow down.",
+  },
 });
 
 app.use("/api/auth", authLimiter);
@@ -111,12 +156,22 @@ app.use("/api/admin", adminRoutes);
 app.use(notFound);
 app.use(errorHandler);
 
-// ─── Start ────────────────────────────────────────────────────────────────────
+// ─── Start Server ─────────────────────────────────────────────────────────────
 const PORT = process.env.PORT || 5000;
-server.listen(PORT, () => {
-  console.log(`\n🚀 Backend running on http://localhost:${PORT}`);
-  console.log(`📡 Socket.io ready`);
-  console.log(`🌐 Env: ${process.env.NODE_ENV || "development"}\n`);
-});
 
-module.exports = { app, server }; // for testing
+// Start database and server only when this file is executed directly.
+// When imported by Jest, the server will not automatically start.
+if (require.main === module) {
+  connectDB();
+
+  server.listen(PORT, () => {
+    console.log(`\n🚀 Backend running on http://localhost:${PORT}`);
+    console.log(`📡 Socket.io ready`);
+    console.log(
+      `🌐 Env: ${process.env.NODE_ENV || "development"}\n`
+    );
+  });
+}
+
+// Export for testing
+module.exports = { app, server };
