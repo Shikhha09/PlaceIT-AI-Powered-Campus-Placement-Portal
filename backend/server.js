@@ -32,7 +32,7 @@ const server = http.createServer(app);
 const passport = require("./config/passport");
 app.use(passport.initialize());
 
-// ─── Socket.io Setup ──────────────────────────────────────────────────────────
+// Socket.io Setup
 const io = new Server(server, {
   cors: {
     origin: process.env.CLIENT_URL || "http://localhost:5173",
@@ -66,6 +66,7 @@ io.use(async (socket, next) => {
   }
 });
 
+// Socket connection
 io.on("connection", (socket) => {
   // Server decides the room using the verified user ID
   socket.join(socket.userId);
@@ -81,7 +82,7 @@ io.on("connection", (socket) => {
 // Make io accessible in routes
 app.set("io", io);
 
-// ─── Global Middleware ────────────────────────────────────────────────────────
+// Global Middleware
 app.use(helmet());
 app.use(mongoSanitize());
 
@@ -111,7 +112,7 @@ app.use(
   morgan(process.env.NODE_ENV === "development" ? "dev" : "combined")
 );
 
-// ─── Rate Limiters ────────────────────────────────────────────────────────────
+// Rate Limiters
 const isDev = process.env.NODE_ENV !== "production";
 
 const authLimiter = rateLimit({
@@ -135,7 +136,7 @@ const apiLimiter = rateLimit({
 app.use("/api/auth", authLimiter);
 app.use("/api", apiLimiter);
 
-// ─── Routes ───────────────────────────────────────────────────────────────────
+// Routes
 app.get("/api/health", (req, res) => {
   res.json({
     status: "ok",
@@ -152,11 +153,11 @@ app.use("/api/interviews", interviewRoutes);
 app.use("/api/ai", aiRoutes);
 app.use("/api/admin", adminRoutes);
 
-// ─── Error Handling ───────────────────────────────────────────────────────────
+// Error Handling
 app.use(notFound);
 app.use(errorHandler);
 
-// ─── Start Server ─────────────────────────────────────────────────────────────
+// Start Server
 const PORT = process.env.PORT || 5000;
 
 // Start database and server only when this file is executed directly.
